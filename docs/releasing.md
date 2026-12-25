@@ -2,6 +2,8 @@
 
 The version in `pyproject.toml` sets the package version and its matching release tag. The release workflow starts when GitHub receives that protected tag.
 
+Before tagging, verify that `MOMA-AUH::gwflow-genomics=0.1.0=py_0` is published. CI builds the pinned source in a local channel. Leave `GWFLOW_LOCAL_CHANNEL` unset for release builds.
+
 ## Prepare access
 
 Enable Actions for the repository. Keep the default workflow token read-only. Protect the default branch and require the GitHub Actions check named `gwflow-ci`. Apply the update and deletion rules to `v*` tags. Grant tag creation only to authorized maintainers through the organization's release process.

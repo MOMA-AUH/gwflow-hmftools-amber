@@ -19,9 +19,8 @@ class PackageContract(unittest.TestCase):
         for path in (
             "README.md", "LICENSE", "environment.yml", "conda-recipe/meta.yaml",
             "docs/releasing.md", "example/workflow.py", "tests/integration/run_local.py",
-            "images/runtime/Apptainer.def",
-            ".github/dependabot.yml",
-            *(f"src/{module}/{part}.py" for part in ("__init__", "inputs", "parameters", "resources")),
+            "images/runtime/Apptainer.def", ".github/dependabot.yml",
+            *(f"src/{module}/{part}.py" for part in ("__init__", "inputs", "preflight", "resources", "task")),
         ):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).read_bytes().strip())

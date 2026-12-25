@@ -1,104 +1,85 @@
 # gwflow-hmftools-amber
 
-The example Task counts lines in a UTF-8 text file. `TextInput` holds the input path.
-`CountParameters.minimum_length` sets the minimum character count after removing
-the line ending. Zero includes blank lines. The Task retains `count.txt` as
-`outputs["count"]`. The caller owns file discovery, profiles, and resource limits.
+Run [HMFtools AMBER 4.3](https://github.com/hartwigmedical/hmftools/tree/amber-v4.3/amber)
+on one matched pair of indexed Illumina whole-genome BAM files. AMBER
+measures B-allele frequencies at candidate sites that are heterozygous
+in the normal sample.
 
-## Install for a workflow
+## Register a Task
 
-Use the exact Conda command from a published release. The package supplies
-a digest-pinned public GHCR image. Set `GWFLOW_IMAGE_CACHE` to an absolute
-directory shared by the submission host and workers. A staged SIF passed
-as `image=` takes precedence. Development builds require that path.
+Use Python 3.12, gwflow 1.2.1 or later in the 1.x series, and
+`gwflow-genomics=0.1.0=py_0`. Supply a coordinate-sorted BAM and a
+matching BAI for each sample. Both files can be paths or named upstream
+Task outputs. Each read group must have the declared sample name in its
+`SM` field. Tumor and normal names must differ. Use a matching GRCh38 FASTA,
+FAI, and candidate loci VCF (plain or gzip compressed).
 
-The [example](example/workflow.py) loads [profile.toml](example/profile.toml).
-From the example directory, run `gwflow run --dry-run --details` with your
-configured backend. After `gwflow run` and `gwflow wait`, the sample result
-in `results/summary/count.txt` should be `2`. For local execution, start
-`gwflow -b local workers -n 2 --max-memory 4g` in the same directory first,
-and pass `-b local` before each subcommand. Set `WORKFLOW_SIF` to the
-absolute path of your image when using a development build.
+```python
+from gwflow import Workflow
+from gwflow_hmftools_amber import AmberReference, BamSample, amber
+
+gwf = Workflow(defaults={"cores": 1, "memory": "1g", "walltime": "00:10:00"})
+analysis = gwf.task(
+    amber(
+        tumor=BamSample("Case-T", "tumor.bam", "tumor.bam.bai"),
+        normal=BamSample("Case-N", "normal.bam", "normal.bam.bai"),
+        reference=AmberReference("genome.fa", "genome.fa.fai", "sites.vcf.gz", 38),
+        resources={"cores": 2, "memory": "4g", "walltime": "00:30:00"},
+        image="/shared/amber.sif",
+    ),
+    key="example",
+)
+table = analysis.outputs["b_allele_frequencies"]
+```
+
+Set `cores`, `memory`, and `walltime` for the data size. The example budget
+is for small inputs. AMBER uses the requested core count and 75% of memory
+for its Java heap, rounded down to whole MiB. Slurm users can also set
+`queue` and `account`. Development builds require an absolute SIF path.
+Omit `image` to use a release build's digest-pinned default.
+
+| Retained output | Example filename |
+| --- | --- |
+| `b_allele_frequencies` | `Case-T.amber.baf.tsv.gz` |
+| `tumor_segments` | `Case-T.amber.baf.pcf` |
+| `quality_control` | `Case-T.amber.qc` |
+
+Task completion checks file creation. Inspect the QC report and site
+coverage before using the results. A successful AMBER process can produce
+a header-only table if there are no informative sites.
 
 ## Test a checkout
 
-Use x86-64 Linux, Python 3.12, Conda, and native Apptainer. On HPC, run
-the fixture inside a compute allocation. Choose scratch space that allows
-unprivileged builds and is visible to the workers.
+Use x86-64 Linux, Python 3.12, native Apptainer, and Conda with conda-build.
+The [Linux lock](images/runtime/envs/runtime/conda-linux-64.lock) pins
+`bioconda::hmftools-amber=4.3=hdfd78af_1`, OpenJDK 17, Samtools 1.25,
+Python, and their Conda dependencies by SHA-256. The [image test](images/runtime/Apptainer.def)
+checks the packaged AMBER launcher and loads the R dependencies
+`dplyr` and `copynumber`.
+
+Until the shared package is published, build it from the pinned source in
+a temporary local channel. From the repository root, run the following
+commands in a fresh shell with the build tools active.
 
 ```bash
-conda env create -f environment.yml
-conda activate gwflow-hmftools-amber-dev
 scratch=$(mktemp -d)
-(cd images/runtime && apptainer build --fakeroot "$scratch/runtime.sif" Apptainer.def)
+git clone https://github.com/MOMA-AUH/gwflow-genomics.git "$scratch/genomics"
+git -C "$scratch/genomics" checkout --detach 93ab96f2ad51f0f3775777e267810c114d98511f
+export GWFLOW_LOCAL_CHANNEL="$scratch/shared"
+bash "$scratch/genomics/scripts/build-package.sh" "$GWFLOW_LOCAL_CHANNEL/noarch"
+conda index "$GWFLOW_LOCAL_CHANNEL"
+python scripts/runtime_image.py ci "$scratch/image"
 bash scripts/build-package.sh "$scratch/package"
 bash scripts/validate-package.sh "$scratch"/package/*.conda \
-  "$scratch/runtime.sif" "$scratch/test" 1.2.1
+  "$scratch/image/runtime.sif" "$scratch/test" 1.2.1
 ```
 
-For fast checks in the development environment, run
+The test generates [synthetic paired inputs](example/prepare.py),
+runs the [example Workflow](example/workflow.py), and checks 100 sites
+with tumor BAF 0.75 and normal BAF 0.50, the segment, and the QC report. It verifies reuse after
+cleanup and a new computation after changing the core count. The example
+uses `WORKFLOW_SIF` to supply the absolute image path for local builds.
+
+With gwflow and the pinned shared package installed, run the unit tests with
 `PYTHONPATH=src python -m unittest discover -s tests/unit -v`.
-CI also checks a fresh Conda installation, cleanup, reuse, and recomputation
-when a parameter changes. See [the release guide](docs/releasing.md).
-
-## Change the runtime
-
-All targets share one Apptainer image. The starter has one Conda environment
-in [envs/runtime](images/runtime/envs/runtime). Add another when tools need
-incompatible dependencies. Each directory under `images/runtime/envs/` maps
-to `/opt/conda/envs/<directory>` in the image. Use a lowercase letter followed
-by lowercase letters, digits, underscores, or hyphens.
-
-For example, to add a separate environment for jq, create
-`images/runtime/envs/json/environment.yml` with these contents.
-
-```yaml
-name: json
-channels:
-  - conda-forge
-  - nodefaults
-dependencies:
-  - jq
-```
-
-Generate the explicit SHA-256 lock on x86-64 Linux. Use a fresh prefix each
-time you edit an environment. Set `env` to the directory you changed.
-
-```bash
-env=images/runtime/envs/json
-scratch=$(mktemp -d)
-conda env create -p "$scratch/tools" -f "$env/environment.yml"
-conda list -p "$scratch/tools" --explicit --sha256 > "$env/conda-linux-64.lock"
-```
-
-Review and commit both files. The build copies the entire `envs/` directory
-into the public image and installs from the locks. Keep credentials, private
-channels, and unrelated files out of this directory.
-
-Use `micromamba run -p` in each target's tracked command. This activates the
-chosen environment for the command and its child processes, including any
-package activation scripts. The image sets no global default. For example, with
-`input.json` staged and `output.json` declared as an output, use
-
-```python
-target << "micromamba run -p /opt/conda/envs/json jq -S . input.json > output.json"
-```
-
-For a pipeline, run the whole shell under one activation so every stage
-uses the same environment. Enable `pipefail` to propagate failures.
-
-```python
-import shlex
-
-pipeline = "jq -c '.[]' input.json | jq -s . > output.json"
-target << shlex.join(["micromamba", "run", "-p", "/opt/conda/envs/json",
-                      "bash", "-euo", "pipefail", "-c", pipeline])
-```
-
-Add a probe such as `micromamba run -p /opt/conda/envs/json jq --version` to `%test` in
-[Apptainer.def](images/runtime/Apptainer.def). Update the sample probe and
-Task if you rename or remove `runtime`.
-
-Rebuild and [test the checkout](#test-a-checkout). CI verifies each embedded
-lock and the installed packages in its own prefix. Changing any environment
-changes the fingerprint of the shared image.
+See [the release guide](docs/releasing.md) for publication checks.
