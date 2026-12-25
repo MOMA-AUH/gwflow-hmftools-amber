@@ -21,12 +21,13 @@ requirements:
   run:
     - python >=3.12,<3.13
     - gwflow >=1.2.1,<2
+    - gwflow-genomics ==0.1.0 py_0
 
 test:
   imports:
     - gwflow_hmftools_amber
   commands:
-    - python -c "from gwflow_hmftools_amber import TextInput, CountParameters, count_lines"
+    - python -c "from gwflow_hmftools_amber import BamSample, AmberReference, amber"
     - python -c "import json; from importlib.resources import files; json.loads(files('gwflow_hmftools_amber').joinpath('image-manifest.json').read_text())"
 
 about:

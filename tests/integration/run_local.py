@@ -1,6 +1,8 @@
 """Exercise the same workflow a user runs, against a fresh Conda installation."""
 
 import argparse
+import csv
+import gzip
 import hashlib
 import json
 import os
@@ -17,7 +19,14 @@ from gwf.backends.local import get_socket_path
 
 ROOT = Path(__file__).resolve().parents[2]
 GWFLOW = Path(sys.prefix, "bin", "gwflow")
-TASK = "summary__example"
+TASK = "amber__example"
+
+
+def container(work, image, *args):
+    return subprocess.check_output([
+        "apptainer", "exec", "--cleanenv", "--bind", f"{work}:/fixture", "--pwd", "/fixture",
+        str(image), "micromamba", "run", "-p", "/opt/conda/envs/runtime", *args,
+    ], text=True)
 
 
 def gwflow(*args):
@@ -30,28 +39,47 @@ def status():
     return row
 
 
+def check_results(results):
+    with gzip.open(results / "Case-T.amber.baf.tsv.gz", "rt") as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert [int(r["position"]) for r in rows] == list(range(1000, 101000, 1000))
+    for row in rows:
+        assert row["chromosome"] == "chr21" and row["tumorDepth"] == row["normalDepth"] == "40", row
+        assert float(row["tumorBAF"]) == 0.75 and float(row["normalBAF"]) == 0.5, row
+    with (results / "Case-T.amber.baf.pcf").open() as stream:
+        segment, = csv.DictReader(stream, delimiter="\t")
+    assert segment["Chromosome"] == "chr21" and float(segment["MeanRatio"]) == 0.75, segment
+    assert (segment["Start"], segment["End"]) == ("1000", "100000"), segment
+    with (results / "Case-T.amber.qc").open() as stream:
+        qc = dict(csv.reader(stream, delimiter="\t"))
+    assert qc["QCStatus"] == "PASS" and float(qc["Contamination"]) == 0, qc
+
+
 def exercise(work):
-    def run(expected):
+    def run():
         gwflow("run", TASK)
         gwflow("wait", TASK, "--interval", "1", "--timeout", "600")
-        assert (work / "results/summary/count.txt").read_text() == f"{expected}\n"
+        check_results(work / "results/amber")
         row = status()
         assert row["next_action"] == "reuse" and row["attempt_id"], row
         return row["attempt_id"]
 
-    first = run(2)
+    first = run()
     gwflow("clean", TASK, "--delete")
+    check_results(work / "results/amber")
     assert status()["next_action"] == "reuse"
-    assert run(2) == first
-    (work / "profile.toml").write_text("[count]\nminimum_length = 2\n")
+    assert run() == first
+    profile = work / "profile.toml"
+    profile.write_text(profile.read_text().replace("cores = 1", "cores = 2"))
     assert status()["next_action"] == "run"
-    second = run(1)
+    second = run()
     assert first != second
     return {"initial_attempt": first, "changed_attempt": second}
 
 
 def setup(work, image):
-    for name in ("workflow.py", "profile.toml", "lines.txt"):
+    container(work, image, "python", "-Ic", (ROOT / "example/prepare.py").read_text())
+    for name in ("workflow.py", "profile.toml"):
         shutil.copy(ROOT / "example" / name, work)
     package = files("gwflow_hmftools_amber")
     assert Path(package).resolve().is_relative_to(Path(sys.prefix).resolve())
@@ -63,6 +91,7 @@ def setup(work, image):
     return {
         "gwflow": version("gwflow"),
         "package": version("gwflow-hmftools-amber"),
+        "genomics": version("gwflow-genomics"),
         "sif_sha256": sha,
         "image_registry_ref": manifest.get("runtime", {}).get("registry_ref"),
     }
